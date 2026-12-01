@@ -488,6 +488,9 @@ class Engine extends EventEmitter {
         note: `${enc.height}p${low ? " + 720p" : ""} · ${mb(total)} · ${Math.floor(secs / 60)} dk${warnings.length ? ` · ⚠ ${warnings[0]}` : ""}`,
       });
       this.emit("done", { title, ok: true, warning: warnings[0] || "" });
+      // 7) Yedek: bölüm yayında; kaynak dosya sitenin arşivinde yoksa (bağlantıdan indirildi ya da
+      // bu bilgisayardaki dosya) arşive yüklenir. Başarısız olursa bölüm etkilenmez.
+      await this.archiveSource(job, src, signal);
       return { ok: true, skips };
     } catch (err) {
       const canceled = err instanceof CanceledError || signal.aborted;
@@ -507,6 +510,28 @@ class Engine extends EventEmitter {
       this.releasing = false;
       if (!this.stopped) this.setState(...this.idleState());
       this.heartbeat();
+    }
+  }
+
+  /** Yayına alınmış bölümün kaynak dosyasını sitenin arşivine (yedek) yükler. Hata işi bozmaz. */
+  async archiveSource(job, src, signal) {
+    try {
+      if (!src?.path || !fs.existsSync(src.path) || signal.aborted) return;
+      const size = fs.statSync(src.path).size;
+      // Diskteki adın uzantısı güvenilir (indirilen dosyanın adı uzantısız olabilir).
+      const res = await this.api.job(job.id, "archive", { name: path.basename(src.path), size });
+      if (!res || res.skip || !res.url) return;
+      this.log(`Yedekleniyor: ${src.name} (${mb(size)})`);
+      if (this.current) {
+        this.current.stage = "Yedekleniyor";
+        this.emitState();
+      }
+      await putFile(res.url, res.headers, src.path, { signal, limitBps: this.cfg.uploadLimitBps });
+      await this.api.job(job.id, "archived", { key: res.key });
+      this.log(`✓ Yedeklendi: ${src.name}`);
+    } catch (err) {
+      // Eski site sürümü (bilinmeyen işlem), bağlantı kopması vb.: bölüm yine yayında.
+      this.log(`⚠ Kaynak yedeklenemedi: ${String(err?.message || err).slice(0, 200)}`);
     }
   }
 
