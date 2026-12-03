@@ -165,7 +165,7 @@
 
   let aiInfo = { ready: false, message: "" };
   const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" }) : "");
-  const aiWait = () => (aiInfo.ready ? "" : `${aiInfo.message || "Sitenin onayı bekleniyor"}${aiInfo.until ? ` (${hhmm(aiInfo.until)})` : ""}`);
+  const aiWait = () => (aiInfo.ready ? "" : `${aiInfo.message || "Sitenin onayı bekleniyor"}${aiInfo.until ? ` · ${hhmm(aiInfo.until)} sonrası başlar` : ""}`);
 
   function statusCard(item) {
     let [label, tone] = STATUS[item.status] || [item.status, ""];
@@ -325,10 +325,10 @@
         anilistId: d.anilistId,
         animeTitle: d.animeTitle,
         cover: d.cover,
-        season: Number(val("season").value),
-        episode: val("episode").value === "" ? NaN : Number(val("episode").value),
-        dubbing: val("dubbing").checked,
-        credits: val("credits").value.trim(),
+        season: Number(val("season")?.value),
+        episode: !val("episode") || val("episode").value === "" ? NaN : Number(val("episode").value),
+        dubbing: !!val("dubbing")?.checked, // yapay çeviri kartında dublaj/emek alanı yok
+        credits: val("credits")?.value.trim() || "",
       });
       if (res?.error) card.querySelector("[data-err]").textContent = res.error;
     }
