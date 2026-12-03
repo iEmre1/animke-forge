@@ -12,6 +12,7 @@ const BADGE = {
 const PAGES = {
   dashboard: "Pano",
   upload: "Yükle",
+  ai: "Yapay Çeviri",
   preview: "Önizleme",
   queue: "Sıra",
   history: "Geçmiş",
@@ -93,6 +94,9 @@ window.isleyici.onState((s) => {
   $("rail-account").textContent = d ? d.name.trim().charAt(0).toUpperCase() : "?";
   $("rail-account").dataset.tip = d ? `${d.name} · ${d.team}` : "Giriş yapılmamış";
   $("rail").dataset.state = s.state;
+  // Yapay Çeviri yalnızca onaylı bilgisayarlarda görünür.
+  $("rail-ai").classList.toggle("hidden", !s.canAi);
+  if (view === "ai" && !s.canAi) show("dashboard");
 
   // Pano: şu anki iş
   const c = s.current;

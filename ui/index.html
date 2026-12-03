@@ -26,6 +26,7 @@
         <div class="rail-top">
           <button class="rail-btn active" data-view="dashboard" data-tip="Pano" type="button"></button>
           <button class="rail-btn" data-view="upload" data-tip="Yükle" type="button"><span id="upload-dot" class="rail-count warn hidden"></span></button>
+          <button id="rail-ai" class="rail-btn hidden" data-view="ai" data-tip="Yapay Çeviri" type="button"><span id="ai-dot" class="rail-count warn hidden"></span></button>
           <button class="rail-btn" data-view="queue" data-tip="Sıra" type="button"><span id="queue-dot" class="rail-count hidden"></span></button>
           <button class="rail-btn" data-view="history" data-tip="Geçmiş" type="button"></button>
           <button class="rail-btn" data-view="logs" data-tip="Kayıt" type="button"></button>
@@ -132,6 +133,23 @@
           </div>
         </section>
 
+        <!-- Yapay Çeviri (yalnızca onaylı bilgisayarlar) -->
+        <section id="view-ai" class="view hidden">
+          <div id="ai-dropzone" class="dropzone">
+            <div class="dz-icon" id="ai-dz-icon"></div>
+            <h2>İngilizce altyazılı bölümleri buraya sürükle</h2>
+            <p class="muted">Forge İngilizce altyazıyı ayırır, Animke Yapay Çeviri ile Türkçeye çevirir ve bölümü <b>altyazısıyla birlikte</b> AnimkeAI adına yayına alır. Çeviri DeepSeek'in indirimli saatlerinde yapılır; bekleyen bölümler sırada durur.</p>
+            <div class="row center">
+              <button id="ai-pick" class="btn primary" type="button">Dosya seç</button>
+            </div>
+          </div>
+          <div id="ai-status" class="watch-line"></div>
+          <div class="card">
+            <div class="card-head"><h3>Yapay çeviri dosyaları</h3><button id="ai-clear" class="link" type="button">Bitenleri temizle</button></div>
+            <ul id="ai-list" class="local-list"></ul>
+          </div>
+        </section>
+
         <!-- Önizleme ve opening/ending işaretleme -->
         <section id="view-preview" class="view hidden">
           <div id="preview-empty" class="card"><p class="muted">Bekleyen önizleme yok. Forge'a sürüklediğin bir bölüm kodlanınca burada açılır.</p></div>
@@ -224,6 +242,11 @@
             <p>Sürüklenen bölümler kodlandıktan sonra, yüklemeden önce <b>Önizleme</b> açılır: altyazı basılmış birkaç kare ve oynatılabilen video. Altyazı kaymışsa "Vazgeç" dersin; hiçbir şey yayına girmez.</p>
             <p>Videoda opening'in başladığı yere gelip <b>Başı burası</b>, bittiği yerde <b>Sonu burası</b>'na bas; ending için de aynısı. Sitede bu bölümde "İntro'yu Atla" ve otomatik atlama tam bu zamanları kullanır (işaretlemezsen AniSkip'ten bakılır). Aynı serinin sonraki bölümünde <b>Önceki bölümdekini kullan</b> ile tek tıkla doldurup gerekirse düzeltirsin. Önizlemeyi Ayarlar'dan kapatabilirsin.</p>
             <p>Opening/ending'i <b>sitede de</b> işaretleyebilirsin: Fansub Paneli'nde yayındaki her bölümün yanında <b>OP/ED işaretle</b> düğmesi var. Encode yapmayan ekip arkadaşların da oradan işaretleyebilir ya da düzeltebilir.</p>
+          </div>
+          <div class="card">
+            <h2>Yapay Çeviri (onaylı bilgisayarlar)</h2>
+            <p>Türkçe çevirisi olmayan bölümler için. <b>Yapay Çeviri</b> sekmesine İngilizce altyazılı (softsub) bölümü sürükle; Forge altyazıyı Türkçeye çevirir ve bölüm, çevirisi bitince <b>altyazısıyla birlikte</b> yayına girer. Altyazı ayrı dosyaysa (.ass/.srt) kartına ekle.</p>
+            <p>Çeviri ücretli servisin indirimli saatlerinde yapılır (hafta içi 04:00–07:00 ve 09:00–13:00 dışında; hafta sonu her saat). O saatlerde bölüm sırada bekler, Forge bu arada diğer işlere devam eder. Dosyada Türkçe altyazı varsa yapay çeviri yapılmaz; onu Yükle sekmesinden yükle.</p>
           </div>
           <div class="card">
             <h2>Ayarlar</h2>

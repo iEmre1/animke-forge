@@ -43,6 +43,7 @@ class LocalQueue {
   view() {
     return this.items.map((i) => ({
       id: i.id,
+      ai: !!i.ai,
       name: i.name,
       size: i.size,
       source: i.source,
@@ -68,8 +69,8 @@ class LocalQueue {
     return `${path.resolve(file).toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`;
   }
 
-  /** Dosya ekle (sürükle-bırak ya da izlenen klasör). */
-  add(file, source = "drop") {
+  /** Dosya ekle (sürükle-bırak ya da izlenen klasör). ai: Yapay Çeviri sekmesinden (onaylı cihaz). */
+  add(file, source = "drop", { ai = false } = {}) {
     let st;
     try {
       st = fs.statSync(file);
@@ -93,13 +94,14 @@ class LocalQueue {
       subtitle: sidecarSubtitle(file, (p) => fs.existsSync(p)),
       parsed,
       key,
+      ai: !!ai && source === "drop",
       form: {
         anilistId: map?.anilistId || null,
         animeTitle: map?.title || "",
         cover: map?.cover || "",
         season: map?.season || parsed.season || 1,
         episode: parsed.episode ?? null,
-        dubbing: parsed.dubbing || !!map?.dubbing,
+        dubbing: !ai && (parsed.dubbing || !!map?.dubbing),
         credits: map?.credits || "",
       },
       candidates: [],
@@ -166,8 +168,8 @@ class LocalQueue {
       cover: String(form.cover || ""),
       season,
       episode,
-      dubbing: !!form.dubbing,
-      credits: String(form.credits || "").slice(0, 200),
+      dubbing: !item.ai && !!form.dubbing,
+      credits: item.ai ? "" : String(form.credits || "").slice(0, 200),
       skips,
     };
     item.status = "ready";
@@ -179,8 +181,7 @@ class LocalQueue {
       title: item.form.animeTitle,
       cover: item.form.cover,
       season,
-      dubbing: item.form.dubbing,
-      credits: item.form.credits,
+      ...(item.ai ? {} : { dubbing: item.form.dubbing, credits: item.form.credits }),
     };
     this.save();
     this.changed();
@@ -239,8 +240,13 @@ class LocalQueue {
     return Object.entries(this.state.mappings).map(([key, m]) => ({ key, ...m }));
   }
 
-  next() {
-    return this.items.find((i) => i.status === "ready") || null;
+  /** Sıradaki dosya. Yapay çeviri dosyaları yalnızca site izin verdiğinde (indirimli saat, bakiye) alınır. */
+  next(aiReady = false) {
+    return this.items.find((i) => i.status === "ready" && (!i.ai || aiReady)) || null;
+  }
+
+  hasAiReady() {
+    return this.items.some((i) => i.ai && i.status === "ready");
   }
 
   lastSkips(item) {

@@ -3,6 +3,7 @@
 (() => {
   const api = window.isleyici;
   $("dz-icon").innerHTML = I.upload;
+  $("ai-dz-icon").innerHTML = I.ai;
 
   /** "1:30", "90", "1:02:03" → saniye; boş → undefined; geçersiz → NaN */
   const parseT = (raw) => {
@@ -49,11 +50,13 @@
   };
 
   // --- sürükle-bırak ----------------------------------------------------------------
+  // Yapay Çeviri sekmesi açıkken bırakılan dosyalar yapay çeviriye gider.
   const addPaths = async (paths) => {
     if (!paths.length) return;
-    const res = await api.localAdd(paths);
+    const ai = view === "ai";
+    const res = await api.localAdd(paths, ai);
     if (res?.errors?.length) toast(res.errors[0]);
-    show("upload");
+    show(ai ? "ai" : "upload");
   };
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => {
@@ -86,10 +89,15 @@
     void addPaths(videos);
   });
   $("pick-files").addEventListener("click", async () => {
-    const res = await api.localPickFiles();
+    const res = await api.localPickFiles(false);
+    if (res?.errors?.length) toast(res.errors[0]);
+  });
+  $("ai-pick").addEventListener("click", async () => {
+    const res = await api.localPickFiles(true);
     if (res?.errors?.length) toast(res.errors[0]);
   });
   $("local-clear").addEventListener("click", () => api.localClear());
+  $("ai-clear").addEventListener("click", () => api.localClear());
 
   // --- dosya kartları ---------------------------------------------------------------
   const cards = new Map(); // id -> { el, status, sig }
@@ -115,8 +123,8 @@
         <div class="lc-fields">
           <label class="field"><span>Sezon</span><input type="number" min="1" max="100" data-f="season" value="${esc(item.form.season || 1)}" /></label>
           <label class="field"><span>Bölüm</span><input type="number" min="0" max="5000" data-f="episode" value="${item.form.episode ?? ""}" placeholder="ör. 5" /></label>
-          <label class="switch"><input type="checkbox" data-f="dubbing" ${item.form.dubbing ? "checked" : ""} /><i></i><span>Türkçe dublaj</span></label>
-          <label class="field"><span>Emeği geçenler <small class="muted">(isteğe bağlı)</small></span><input type="text" data-f="credits" maxlength="200" value="${esc(item.form.credits || "")}" placeholder="Çeviri: … · Encode: …" /></label>
+          ${item.ai ? `<p class="muted small">Altyazı Türkçeye çevrilir; bölüm AnimkeAI adına yayına girer.</p>` : `<label class="switch"><input type="checkbox" data-f="dubbing" ${item.form.dubbing ? "checked" : ""} /><i></i><span>Türkçe dublaj</span></label>
+          <label class="field"><span>Emeği geçenler <small class="muted">(isteğe bağlı)</small></span><input type="text" data-f="credits" maxlength="200" value="${esc(item.form.credits || "")}" placeholder="Çeviri: … · Encode: …" /></label>`}
         </div>
       </div>
       <div class="lc-skips">
@@ -134,13 +142,15 @@
       <p class="error" data-err>${esc(item.error || "")}</p>
       <div class="row end">
         <button class="btn" data-act="remove" type="button">Kaldır</button>
-        <button class="btn primary" data-act="confirm" type="button">Yükle</button>
+        <button class="btn primary" data-act="confirm" type="button">${item.ai ? "Çevir ve yükle" : "Yükle"}</button>
       </div>`;
   }
   const subHtml = (item) =>
     item.subtitle
-      ? `<div class="sub-on">${I.check}<div class="min0"><div class="li-title">${esc(item.subtitle)}</div><div class="note">${item.subtitleManual ? "Seçtiğin altyazı kullanılacak" : "Videonun yanında bulundu, bu kullanılacak"}</div></div><button class="link" data-act="sub-clear" type="button">Kaldır</button></div>`
-      : `<button class="subdrop" data-act="sub-pick" type="button"><b>+ Altyazı ekle (.ass / .srt)</b><span>Tıkla ya da altyazı dosyasını buraya sürükle. Eklemezsen MKV'nin içindeki altyazı kullanılır.</span></button>`;
+      ? `<div class="sub-on">${I.check}<div class="min0"><div class="li-title">${esc(item.subtitle)}</div><div class="note">${item.ai ? "Bu İngilizce altyazı çevrilecek" : item.subtitleManual ? "Seçtiğin altyazı kullanılacak" : "Videonun yanında bulundu, bu kullanılacak"}</div></div><button class="link" data-act="sub-clear" type="button">Kaldır</button></div>`
+      : item.ai
+        ? `<button class="subdrop" data-act="sub-pick" type="button"><b>+ İngilizce altyazı ekle (.ass / .srt)</b><span>İsteğe bağlı. Eklemezsen MKV'nin içindeki İngilizce altyazı çevrilir.</span></button>`
+        : `<button class="subdrop" data-act="sub-pick" type="button"><b>+ Altyazı ekle (.ass / .srt)</b><span>Tıkla ya da altyazı dosyasını buraya sürükle. Eklemezsen MKV'nin içindeki altyazı kullanılır.</span></button>`;
   const pickedHtml = (d) =>
     d.anilistId
       ? `${d.cover ? `<img src="${esc(d.cover)}" alt="" />` : ""}<div class="min0"><div class="li-title">${esc(d.animeTitle || `#${d.anilistId}`)}</div><div class="note">AniList #${d.anilistId}</div></div>`
@@ -153,8 +163,13 @@
       )
       .join("");
 
+  let aiInfo = { ready: false, message: "" };
+  const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" }) : "");
+  const aiWait = () => (aiInfo.ready ? "" : `${aiInfo.message || "Sitenin onayı bekleniyor"}${aiInfo.until ? ` (${hhmm(aiInfo.until)})` : ""}`);
+
   function statusCard(item) {
-    const [label, tone] = STATUS[item.status] || [item.status, ""];
+    let [label, tone] = STATUS[item.status] || [item.status, ""];
+    if (item.ai && item.status === "ready" && !aiInfo.ready) [label, tone] = ["Bekliyor", "warn"];
     const f = item.form || {};
     const what = f.anilistId ? `${esc(f.animeTitle || "")} · S${f.season} B${f.episode}${f.dubbing ? " · Dublaj" : ""}` : "";
     return `
@@ -163,6 +178,7 @@
         <div class="min0"><div class="li-title">${what || esc(item.name)}</div><div class="note">${esc(item.name)}${item.source === "watch" ? " · izlenen klasör" : ""}</div></div>
         <span class="st ${tone}">${label}</span>
       </div>
+      ${item.ai && item.status === "ready" && aiWait() ? `<div class="note">${esc(aiWait())}</div>` : ""}
       ${item.status === "processing" ? `<div class="bar"><div data-w="${item.progress}"></div></div><div class="note">${esc(item.stage)} · %${item.progress}</div>` : ""}
       ${item.status === "preview" ? `<div class="row end"><button class="btn primary" data-act="open-preview" type="button">Önizlemeyi aç</button></div>` : ""}
       ${item.status === "failed" ? `<p class="error">${esc(item.error)}</p>` : ""}
@@ -171,20 +187,22 @@
 
   function renderLocal(s) {
     const items = s.local || [];
-    const list = $("local-list");
+    aiInfo = s.ai || aiInfo;
     $("local-blocked").classList.toggle("hidden", !s.device || s.canLocal);
-    const waiting = items.filter((i) => i.status === "confirm" || i.status === "preview").length;
-    $("upload-dot").textContent = String(waiting);
-    $("upload-dot").classList.toggle("hidden", !waiting);
+    for (const [dot, ai] of [["upload-dot", false], ["ai-dot", true]]) {
+      const waiting = items.filter((i) => !!i.ai === ai && (i.status === "confirm" || i.status === "preview")).length;
+      $(dot).textContent = String(waiting);
+      $(dot).classList.toggle("hidden", !waiting);
+    }
     const seen = new Set();
-    for (const item of items) {
+      for (const item of items) {
       seen.add(item.id);
       let c = cards.get(item.id);
       if (!c) {
         const el = document.createElement("li");
         el.className = "lcard";
         el.dataset.id = item.id;
-        list.prepend(el);
+        $(item.ai ? "ai-list" : "local-list").prepend(el);
         c = { el, status: "", sig: "" };
         cards.set(item.id, c);
       }
@@ -208,7 +226,7 @@
         }
         c.sig = JSON.stringify(item.candidates.map((x) => x.id)) + item.form.anilistId;
       } else {
-        const sig = `${item.status}|${item.progress}|${item.stage}|${item.error}`;
+        const sig = `${item.status}|${item.progress}|${item.stage}|${item.error}|${item.ai ? aiWait() : ""}`;
         if (sig !== c.sig) {
           c.el.innerHTML = statusCard(item);
           // CSP satır içi stile izin vermez: genişlik JS ile.
@@ -227,8 +245,13 @@
         drafts.delete(id);
       }
     }
-    if (!items.length && !list.querySelector(".empty")) list.innerHTML = `<li class="empty">Henüz dosya yok. Yukarıya sürükle ya da "Dosya seç".</li>`;
-    if (items.length) list.querySelector(".empty")?.remove();
+    for (const [id, ai] of [["local-list", false], ["ai-list", true]]) {
+      const list = $(id);
+      const has = items.some((i) => !!i.ai === ai);
+      if (!has && !list.querySelector(".empty")) list.innerHTML = `<li class="empty">Henüz dosya yok. Yukarıya sürükle ya da "Dosya seç".</li>`;
+      if (has) list.querySelector(".empty")?.remove();
+    }
+    $("ai-status").innerHTML = `${I.ai}<span>${aiInfo.ready ? "Yapay çeviri hazır: sıradaki bölümler hemen çevrilir." : esc(aiWait())}</span>`;
 
     // İzlenen klasör satırı
     const st = window.__settings || {};
@@ -239,7 +262,11 @@
 
   // Kart içi tıklamalar (olay delegasyonu)
   let searchTimer = 0;
-  $("local-list").addEventListener("input", (e) => {
+  const onLists = (type, fn) => {
+    $("local-list").addEventListener(type, fn);
+    $("ai-list").addEventListener(type, fn);
+  };
+  onLists("input", (e) => {
     const card = e.target.closest(".lcard");
     if (!card || !e.target.matches("[data-q]")) return;
     clearTimeout(searchTimer);
@@ -251,7 +278,7 @@
       card.querySelector("[data-cands]").innerHTML = candsHtml(list, d.anilistId);
     }, 400);
   });
-  $("local-list").addEventListener("click", async (e) => {
+  onLists("click", async (e) => {
     const card = e.target.closest(".lcard");
     if (!card) return;
     const id = card.dataset.id;
@@ -342,7 +369,7 @@
       return;
     }
     if (pv?.jobId === p.jobId) return;
-    pv = { jobId: p.jobId, marks: { op: {}, ed: {} }, suggest: p.suggest };
+    pv = { jobId: p.jobId, itemId: p.itemId, marks: { op: {}, ed: {} }, suggest: p.suggest };
     for (const s of p.initial || []) pv.marks[s.type] = { start: s.start, end: s.end };
     $("pv-title").textContent = p.title;
     $("pv-frames").innerHTML = p.frames.length
@@ -354,6 +381,7 @@
     renderMarks();
     show("preview");
   }
+  const backView = () => ((lastState?.local || []).find((i) => i.id === pv?.itemId)?.ai ? "ai" : "upload");
   $("pv-frames").addEventListener("click", (e) => {
     const t = Number(e.target.closest("img")?.dataset.t);
     if (Number.isFinite(t)) {
@@ -392,14 +420,16 @@
     }
     const skips = sk.skips;
     video.pause();
+    const back = backView();
     api.previewDecision({ approve: true, skips });
     toast("Yayına alınıyor…");
-    show("upload");
+    show(back);
   });
   $("pv-cancel").addEventListener("click", () => {
     video.pause();
+    const back = backView();
     api.previewDecision({ approve: false });
-    show("upload");
+    show(back);
   });
 
   // --- ayarlar: klasör seçme, hatırlanan seriler --------------------------------------

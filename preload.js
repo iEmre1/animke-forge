@@ -16,8 +16,8 @@ contextBridge.exposeInMainWorld("isleyici", {
   openSite: () => ipcRenderer.send("open-site"),
   // Sürükle-bırak: bırakılan dosyanın bilgisayardaki yolu
   pathOf: (file) => webUtils.getPathForFile(file),
-  localAdd: (paths) => ipcRenderer.invoke("local-add", paths),
-  localPickFiles: () => ipcRenderer.invoke("local-pick-files"),
+  localAdd: (paths, ai) => ipcRenderer.invoke("local-add", paths, !!ai),
+  localPickFiles: (ai) => ipcRenderer.invoke("local-pick-files", !!ai),
   localConfirm: (id, form) => ipcRenderer.invoke("local-confirm", id, form),
   localSearch: (id, q) => ipcRenderer.invoke("local-search", id, q),
   localSubtitle: (id, file) => ipcRenderer.invoke("local-subtitle", id, file || ""),

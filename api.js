@@ -71,6 +71,14 @@ class Api {
   createJob(form) {
     return this.request("POST", "/api/worker/jobs", form);
   }
+  /** Yapay çeviri: yeni bölüme başlanabilir mi (indirimli saat, bakiye, günlük sınır). Yalnızca onaylı cihaz. */
+  aiStatus() {
+    return this.request("GET", "/api/worker/translate");
+  }
+  /** Yapay çeviri adımı (sözlük / çeviri / editör). Anahtar sitede; bir istek 1-2 dakika sürebilir. */
+  translate(body, signal) {
+    return this.request("POST", "/api/worker/translate", body, { timeout: 330_000, signal });
+  }
   /** Dosya adındaki anime adını AniList'te ara. */
   searchAnime(q) {
     return this.request("GET", `/api/worker/anime?q=${encodeURIComponent(q)}`);

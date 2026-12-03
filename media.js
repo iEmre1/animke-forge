@@ -96,7 +96,22 @@ function pickStreams(info) {
     (s) => s.codec_type === "subtitle" && ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"].includes(s.codec_name),
   );
   const duration = Number(info.format?.duration) || Number(video.duration) || 0;
-  return { video, audio, subtitle, fonts, duration, imageSubtitle };
+  return { video, audio, subtitle, fonts, duration, imageSubtitle, turkish: subs.some(tr) };
+}
+
+/** Yapay çeviri kaynağı: tam (yalnızca tabela/şarkı olmayan) İngilizce metin altyazı. */
+function pickEnglishSubtitle(info) {
+  const subs = (info.streams || []).filter(
+    (s) => s.codec_type === "subtitle" && ["ass", "ssa", "subrip", "srt", "webvtt", "mov_text"].includes(s.codec_name),
+  );
+  const en = (s) => ["eng", "en"].includes(lang(s)) || /english|ingilizce/i.test(title(s));
+  const full = (s) => !s.disposition?.forced && !/sign|song|forced|karaoke|sdh|\bcc\b/i.test(title(s));
+  const tr = (s) => ["tur", "tr"].includes(lang(s)) || /türk|turk/i.test(title(s));
+  return (
+    subs.find((s) => en(s) && full(s) && /ass|ssa/.test(s.codec_name)) ||
+    subs.find((s) => en(s) && full(s)) ||
+    (subs.length === 1 && !tr(subs[0]) && !lang(subs[0]) ? subs[0] : null)
+  );
 }
 
 /** Görüntü yeniden encode edilmeden kopyalanabilir mi? (H.264, 8 bit, en fazla hedef yükseklik) */
@@ -319,6 +334,7 @@ async function encodeReel(cfg, file, info, outFile, onProgress, signal) {
 module.exports = {
   probe,
   pickStreams,
+  pickEnglishSubtitle,
   extractSubtitle,
   normalizeSubtitle,
   dumpFonts,

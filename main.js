@@ -264,18 +264,20 @@ app.whenReady().then(async () => {
   engine.attachLocal(new LocalQueue(engine, path.join(app.getPath("userData"), "yerel.json")));
 
   // --- yerel dosyalar, önizleme, klasör seçimi ---------------------------------------------
-  ipcMain.handle("local-add", (_e, paths) => {
-    const results = (Array.isArray(paths) ? paths : []).slice(0, 200).map((p) => engine.local.add(String(p), "drop"));
+  // ai: Yapay Çeviri sekmesi (yalnızca onaylı cihaz; site de ayrıca denetler)
+  const aiOk = (ai) => !!ai && !!engine.device?.approved;
+  ipcMain.handle("local-add", (_e, paths, ai) => {
+    const results = (Array.isArray(paths) ? paths : []).slice(0, 200).map((p) => engine.local.add(String(p), "drop", { ai: aiOk(ai) }));
     return { errors: results.filter((r) => r.error).map((r) => r.error) };
   });
-  ipcMain.handle("local-pick-files", async () => {
+  ipcMain.handle("local-pick-files", async (_e, ai) => {
     const r = await dialog.showOpenDialog(win, {
       title: "Bölüm dosyalarını seç",
       properties: ["openFile", "multiSelections"],
       filters: [{ name: "Video", extensions: ["mkv", "mp4", "m4v", "mov", "webm", "avi", "ts"] }],
     });
     if (r.canceled) return { errors: [] };
-    const results = r.filePaths.map((p) => engine.local.add(p, "drop"));
+    const results = r.filePaths.map((p) => engine.local.add(p, "drop", { ai: aiOk(ai) }));
     return { errors: results.filter((x) => x.error).map((x) => x.error) };
   });
   ipcMain.handle("local-confirm", (_e, id, form) => engine.local.confirm(String(id), form || {}));

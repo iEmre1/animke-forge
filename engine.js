@@ -9,6 +9,7 @@ const media = require("./media");
 const { missingFonts, findSystemFonts } = require("./fontcheck");
 const { ReelCompressor } = require("./reels");
 const preview = require("./preview");
+const { AiTranslator } = require("./ai");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class CanceledError extends Error {}
@@ -52,6 +53,8 @@ class Engine extends EventEmitter {
     this.reels = new ReelCompressor(this);
     this.local = null; // masaüstünde: sürüklenen / izlenen klasördeki dosyalar (local.js)
     this.pendingPreview = null; // { data, resolve }
+    // Yapay çeviri (onaylı cihaz): site yeni çeviriye izin veriyor mu (indirimli saat, bakiye, günlük sınır)
+    this.ai = { ready: false, message: "", until: "", at: 0 };
   }
 
   /** Masaüstü sürümü yerel dosya sırasını bağlar (sunucuda yok). */
@@ -78,6 +81,8 @@ class Engine extends EventEmitter {
       encoder: this.cfg.encoder,
       local: this.local ? this.local.view() : [],
       canLocal: !!this.device && Number(this.device.translatorId) > 0,
+      canAi: !!this.device?.approved,
+      ai: { ready: this.ai.ready, message: this.ai.message, until: this.ai.until },
       preview: this.pendingPreview ? this.pendingPreview.data : null,
     };
   }
@@ -232,7 +237,8 @@ class Engine extends EventEmitter {
           continue;
         }
         // Önce bu bilgisayardaki dosyalar (sürüklenen / izlenen klasör), sonra sitedeki sıra.
-        const localItem = this.local?.next();
+        if (this.device.approved && this.local?.hasAiReady()) await this.refreshAi();
+        const localItem = this.local?.next(this.device.approved && this.ai.ready);
         if (localItem) {
           await this.processLocal(localItem);
           continue;
@@ -291,6 +297,18 @@ class Engine extends EventEmitter {
     }
   }
 
+  /** Yapay çeviri bölümüne başlamadan önce siteye sorar (2 dakikada bir). */
+  async refreshAi(force = false) {
+    if (!force && Date.now() - this.ai.at < 120_000) return;
+    try {
+      const r = await this.api.aiStatus();
+      this.ai = { ready: !!r.ready, message: r.message || "", until: r.until || "", at: Date.now() };
+    } catch (err) {
+      this.ai = { ready: false, message: err.message, until: "", at: Date.now() };
+    }
+    this.emitState();
+  }
+
   // --- tek bir bölüm işi ---------------------------------------------------------------
   async process(job) {
     const title = `${job.animeName} · S${job.season} B${job.episode}`;
@@ -338,7 +356,9 @@ class Engine extends EventEmitter {
 
       // 3) Altyazı: fansubun yüklediği dosya öncelikli, yoksa MKV içinden
       let subFile = null;
-      if (job.localSubtitle) {
+      if (job.ai) {
+        subFile = await this.aiSubtitle(job, info, picks, src, dir, signal);
+      } else if (job.localSubtitle) {
         const raw = path.join(dir, `yuklenen${path.extname(job.localSubtitle).toLowerCase()}`);
         fs.copyFileSync(job.localSubtitle, raw);
         subFile = await media.normalizeSubtitle(this.cfg, raw, path.join(dir, "altyazi.ass"), signal);
@@ -390,14 +410,15 @@ class Engine extends EventEmitter {
         }
       }
 
-      // 4) Encode
+      // 4) Encode (yapay çeviride ilerleme çubuğunun ilk kısmı çeviriye ayrıldı)
+      const encF = (x) => (job.ai ? 0.3 + x * 0.7 : x);
       const out = path.join(dir, "video.mp4");
       const enc = await media.encode(
         this.cfg,
         src.path,
         picks,
         out,
-        (f) => bg(this.report(job, "encoding", this.cfg.quality === "1080" ? f : f * 0.65, `Encode ${Math.min(picks.video.height, 1080)}p %${Math.round(f * 100)}`)),
+        (f) => bg(this.report(job, "encoding", encF(this.cfg.quality === "1080" ? f : f * 0.65), `Encode ${Math.min(picks.video.height, 1080)}p %${Math.round(f * 100)}`)),
         signal,
         (t) => this.log(t),
       );
@@ -415,7 +436,7 @@ class Engine extends EventEmitter {
           out,
           picks720,
           out720,
-          (f) => bg(this.report(job, "encoding", 0.65 + f * 0.35, `Encode 720p %${Math.round(f * 100)}`)),
+          (f) => bg(this.report(job, "encoding", encF(0.65 + f * 0.35), `Encode 720p %${Math.round(f * 100)}`)),
           signal,
           (t) => this.log(t),
           { maxHeight: 720, forceEncode: true },
@@ -488,9 +509,9 @@ class Engine extends EventEmitter {
         note: `${enc.height}p${low ? " + 720p" : ""} · ${mb(total)} · ${Math.floor(secs / 60)} dk${warnings.length ? ` · ⚠ ${warnings[0]}` : ""}`,
       });
       this.emit("done", { title, ok: true, warning: warnings[0] || "" });
-      // 7) Yedek: bölüm yayında; kaynak dosya sitenin arşivinde yoksa (bağlantıdan indirildi ya da
-      // bu bilgisayardaki dosya) arşive yüklenir. Başarısız olursa bölüm etkilenmez.
-      await this.archiveSource(job, src, signal);
+      // 7) Yedek: bölüm yayında; yayındaki 1080p video, altyazı ve fontlar sitenin arşivine
+      // yüklenir (orijinal kaynak değil). Başarısız olursa bölüm etkilenmez.
+      await this.archiveOutputs(job, files.filter((f) => f.path !== "video_720.mp4"), signal);
       return { ok: true, skips };
     } catch (err) {
       const canceled = err instanceof CanceledError || signal.aborted;
@@ -513,25 +534,30 @@ class Engine extends EventEmitter {
     }
   }
 
-  /** Yayına alınmış bölümün kaynak dosyasını sitenin arşivine (yedek) yükler. Hata işi bozmaz. */
-  async archiveSource(job, src, signal) {
+  /** Yayına alınmış bölümün dosyalarını (1080p video, altyazı, fontlar) sitenin arşivine yükler. Hata işi bozmaz. */
+  async archiveOutputs(job, files, signal) {
     try {
-      if (!src?.path || !fs.existsSync(src.path) || signal.aborted) return;
-      const size = fs.statSync(src.path).size;
-      // Diskteki adın uzantısı güvenilir (indirilen dosyanın adı uzantısız olabilir).
-      const res = await this.api.job(job.id, "archive", { name: path.basename(src.path), size });
-      if (!res || res.skip || !res.url) return;
-      this.log(`Yedekleniyor: ${src.name} (${mb(size)})`);
+      if (!files.length || signal.aborted) return;
+      const res = await this.api.job(job.id, "archive", { files: files.map((f) => ({ path: f.path, size: f.size })) });
+      if (!res || res.skip || !res.uploads?.length) return;
+      const total = files.reduce((n, f) => n + f.size, 0);
+      this.log(`Yedekleniyor: 1080p video${files.some((f) => f.path === "altyazi.ass") ? " + altyazı" : ""} (${mb(total)})`);
       if (this.current) {
         this.current.stage = "Yedekleniyor";
         this.emitState();
       }
-      await putFile(res.url, res.headers, src.path, { signal, limitBps: this.cfg.uploadLimitBps });
-      await this.api.job(job.id, "archived", { key: res.key });
-      this.log(`✓ Yedeklendi: ${src.name}`);
+      const keys = [];
+      for (const u of res.uploads) {
+        const f = files.find((x) => x.path === u.path);
+        if (!f) continue;
+        await putFile(u.url, u.headers, f.file, { signal, limitBps: this.cfg.uploadLimitBps });
+        keys.push(u.key);
+      }
+      await this.api.job(job.id, "archived", { keys });
+      this.log("✓ Yedeklendi.");
     } catch (err) {
       // Eski site sürümü (bilinmeyen işlem), bağlantı kopması vb.: bölüm yine yayında.
-      this.log(`⚠ Kaynak yedeklenemedi: ${String(err?.message || err).slice(0, 200)}`);
+      this.log(`⚠ Yedeklenemedi: ${String(err?.message || err).slice(0, 200)}`);
     }
   }
 
@@ -551,6 +577,7 @@ class Engine extends EventEmitter {
         episode: f.episode,
         dubbing: f.dubbing,
         credits: f.credits,
+        ...(item.ai ? { ai: true } : {}),
       });
       job = res.job;
     } catch (err) {
@@ -569,8 +596,42 @@ class Engine extends EventEmitter {
       localSubtitle: item.subtitle,
       source: { kind: "local", path: item.path },
       item,
+      ai: !!item.ai,
     });
     if (result) this.local.finished(item, result.ok, result);
+    // Sonraki yapay çeviri bölümünden önce bakiye/sınır yeniden sorulsun.
+    if (item.ai) this.ai.at = 0;
+  }
+
+  /** Yapay çeviri: İngilizce altyazıyı bulur, sitede Türkçeye çevirtir; Türkçe ASS yolunu döndürür. */
+  async aiSubtitle(job, info, picks, src, dir, signal) {
+    const enFile = path.join(dir, "ingilizce.ass");
+    if (job.localSubtitle) {
+      const raw = path.join(dir, `kaynak${path.extname(job.localSubtitle).toLowerCase()}`);
+      fs.copyFileSync(job.localSubtitle, raw);
+      await media.normalizeSubtitle(this.cfg, raw, enFile, signal);
+      this.log(`Yapay çeviri kaynağı: ${path.basename(job.localSubtitle)}`);
+    } else {
+      if (picks.turkish) throw new Error("Dosyada zaten Türkçe altyazı var; yapay çeviriye gerek yok. Bölümü Yükle sekmesinden normal yükle.");
+      const en = media.pickEnglishSubtitle(info);
+      if (!en) {
+        throw new Error(
+          picks.imageSubtitle
+            ? "İngilizce altyazı görüntü biçiminde (PGS/VobSub); çevrilemez. ASS/SRT altyazılı dosya kullan ya da .ass/.srt dosyasını karta ekle."
+            : "Dosyada İngilizce metin altyazı bulunamadı (hardsub ya da hiç yok). İngilizce .ass/.srt dosyasını karta ekleyebilirsin.",
+        );
+      }
+      await media.extractSubtitle(this.cfg, src.path, en, enFile, signal);
+      this.log(`Yapay çeviri kaynağı: dosyadaki İngilizce altyazı (${en.codec_name}${en.tags?.title ? `, ${en.tags.title}` : ""}).`);
+    }
+    const out = path.join(dir, "altyazi.ass");
+    const translator = new AiTranslator(this, job, signal, (f, stage) =>
+      this.report(job, "encoding", f * 0.3, stage, true).catch((e) => {
+        if (e instanceof CanceledError) this.abort?.abort();
+      }),
+    );
+    await translator.run(enFile, out);
+    return out;
   }
 
   /** Önizleme hazırlar ve fansubun kararını bekler (yayına al / vazgeç + opening/ending). */
