@@ -509,9 +509,10 @@ class Engine extends EventEmitter {
         note: `${enc.height}p${low ? " + 720p" : ""} · ${mb(total)} · ${Math.floor(secs / 60)} dk${warnings.length ? ` · ⚠ ${warnings[0]}` : ""}`,
       });
       this.emit("done", { title, ok: true, warning: warnings[0] || "" });
-      // 7) Yedek: bölüm yayında; yayındaki 1080p video, altyazı ve fontlar sitenin arşivine
-      // yüklenir (orijinal kaynak değil). Başarısız olursa bölüm etkilenmez.
-      await this.archiveOutputs(job, files.filter((f) => f.path !== "video_720.mp4"), signal);
+      // 7) Yedek: bölüm yayında; yayına giden dosyaların hepsi (1080p ve 720p video, altyazı,
+      // fontlar) birebir sitenin arşivine yüklenir (orijinal kaynak değil). Başarısız olursa
+      // bölüm etkilenmez. Site 720p'yi tanımıyorsa (eski sürüm) onu atlar, gerisi yedeklenir.
+      await this.archiveOutputs(job, files, signal);
       return { ok: true, skips };
     } catch (err) {
       const canceled = err instanceof CanceledError || signal.aborted;
@@ -534,14 +535,15 @@ class Engine extends EventEmitter {
     }
   }
 
-  /** Yayına alınmış bölümün dosyalarını (1080p video, altyazı, fontlar) sitenin arşivine yükler. Hata işi bozmaz. */
+  /** Yayına alınmış bölümün dosyalarını (yayındakinin birebir kopyası) sitenin arşivine yükler. Hata işi bozmaz. */
   async archiveOutputs(job, files, signal) {
     try {
       if (!files.length || signal.aborted) return;
       const res = await this.api.job(job.id, "archive", { files: files.map((f) => ({ path: f.path, size: f.size })) });
       if (!res || res.skip || !res.uploads?.length) return;
       const total = files.reduce((n, f) => n + f.size, 0);
-      this.log(`Yedekleniyor: 1080p video${files.some((f) => f.path === "altyazi.ass") ? " + altyazı" : ""} (${mb(total)})`);
+      const videos = files.filter((f) => /^video(_720)?\.mp4$/.test(f.path)).length;
+      this.log(`Yedekleniyor: ${videos > 1 ? "1080p + 720p video" : "video"}${files.some((f) => f.path === "altyazi.ass") ? " + altyazı" : ""} (${mb(total)})`);
       if (this.current) {
         this.current.stage = "Yedekleniyor";
         this.emitState();
