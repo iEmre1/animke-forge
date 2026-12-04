@@ -1,4 +1,4 @@
-// ffprobe/ffmpeg işlemleri: çözümleme, altyazı ve font ayıklama, 1080p H.264 encode.
+// ffprobe/ffmpeg işlemleri: çözümleme, altyazı ve font ayıklama, 1080p H.264 encode, 4K ek kalite.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -170,20 +170,17 @@ async function encode(cfg, file, picks, outFile, onProgress, signal, log, opts =
   // forceEncode: ikinci kalite (720p) gibi, kopyalamanın anlamsız olduğu durumlar.
   const copyVideo = !opts.forceEncode && canCopyVideo(video, maxHeight);
 
-  const audioArgs = audio
-    ? audio.codec_name === "aac" && Number(audio.channels) <= 2
-      ? ["-map", `0:${audio.index}`, "-c:a", "copy"]
-      : ["-map", `0:${audio.index}`, "-c:a", "aac", "-b:a", "192k", "-ac", "2"]
-    : ["-an"];
-  const common = ["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn", "-movflags", "+faststart", "-f", "mp4"];
-  // Bit hızı tavanı: anime için 1080p'de 8, 720p'de 2 Mbit/sn yeterli; tavan olmazsa
+  const audioArgs = audioArgsOf(audio);
+  // Bit hızı tavanı: anime için 1080p'de 6, 720p'de 2 Mbit/sn yeterli; tavan olmazsa
   // karmaşık sahnelerde dosya gereksiz büyür (720p'nin 1080p'den büyük çıkması gibi).
   const low = size.height <= 720;
   // 720p: 2 Mbit/sn — tipik bir 480p kadar veri; 3 Mbps internette takılmadan oynar.
-  const maxrate = low ? "2000k" : "8M";
-  const bufsize = low ? "4000k" : "16M";
+  // 1080p: cq 23 / 6 Mbit/sn (önceden 21 / 8). Ölçüldü: aynı sahnede dosya ~%20 küçük,
+  // görüntü farkı gözle seçilmiyor (SSIM 0.9932 → 0.9927).
+  const maxrate = low ? "2000k" : "6M";
+  const bufsize = low ? "4000k" : "12M";
   const nvenc = [
-    "-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", low ? "23" : "21", "-b:v", "0",
+    "-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "23", "-b:v", "0",
     "-maxrate", maxrate, "-bufsize", bufsize, "-profile:v", "high", "-spatial-aq", "1", "-aq-strength", "8",
     "-rc-lookahead", "32", "-bf", "3", "-g", "240",
   ];
@@ -207,7 +204,7 @@ async function encode(cfg, file, picks, outFile, onProgress, signal, log, opts =
         pre: [],
         v: [
           "-map", `0:${video.index}`, "-vf", nv12Scale, "-c:v", "h264_qsv", "-preset", "slower",
-          "-global_quality", low ? "23" : "21", "-look_ahead", "1", "-maxrate", maxrate, "-bufsize", bufsize,
+          "-global_quality", "23", "-look_ahead", "1", "-maxrate", maxrate, "-bufsize", bufsize,
           "-profile:v", "high", "-g", "240",
         ],
       },
@@ -218,7 +215,7 @@ async function encode(cfg, file, picks, outFile, onProgress, signal, log, opts =
         pre: [],
         v: [
           "-map", `0:${video.index}`, "-vf", nv12Scale, "-c:v", "h264_amf", "-quality", "quality", "-rc", "qvbr",
-          "-qvbr_quality_level", low ? "23" : "25", "-maxrate", maxrate, "-bufsize", bufsize, "-profile:v", "high", "-g", "240",
+          "-qvbr_quality_level", "23", "-maxrate", maxrate, "-bufsize", bufsize, "-profile:v", "high", "-g", "240",
         ],
       },
     ],
@@ -228,7 +225,7 @@ async function encode(cfg, file, picks, outFile, onProgress, signal, log, opts =
     pre: [],
     v: [
       "-map", `0:${video.index}`, "-vf", cpuScale, "-c:v", "libx264", "-preset", "veryfast",
-      "-crf", low ? "22" : "20", "-maxrate", maxrate, "-bufsize", bufsize, "-tune", "animation", "-profile:v", "high", "-g", "240",
+      "-crf", "22", "-maxrate", maxrate, "-bufsize", bufsize, "-tune", "animation", "-profile:v", "high", "-g", "240",
     ],
   };
   // Ayardaki kodlayıcı: "auto" sırayla NVIDIA → Intel → AMD dener; hiçbiri olmazsa işlemciye düşülür.
@@ -240,16 +237,101 @@ async function encode(cfg, file, picks, outFile, onProgress, signal, log, opts =
     ? [{ name: "kopyalama (encode gerekmedi)", pre: [], v: ["-map", `0:${video.index}`, "-c:v", "copy"] }]
     : [...new Set([...chosen, cpu])];
 
+  const done = await runAttempts(cfg, file, attempts, audioArgs, outFile, duration, onProgress, signal, log, size);
+  return { method: done.name, width: size.width, height: size.height, copied: copyVideo };
+}
+
+/**
+ * 4K (2160p) ek kalite: yalnızca kaynak 1080p'den büyükse. Tarayıcıda oynayabilsin diye MP4 içinde
+ * H.264 ya da HEVC (hvc1 etiketiyle; Safari ve donanımı olan Chrome/Edge oynatır, oynatamayan
+ * tarayıcıda site bu kaliteyi göstermez). Kaynak 8 bit H.264/HEVC ve bit hızı makulse (≤ 14 Mbit/sn)
+ * yeniden encode edilmeden kopyalanır; değilse yalnızca ekran kartıyla HEVC'ye çevrilir (işlemciyle
+ * 4K HEVC saatler sürer: ekran kartı yoksa hata atılır, çağıran 4K'yı atlar). srcBps: kaynağın video bit hızı.
+ */
+async function encodeUhd(cfg, file, picks, outFile, onProgress, signal, log, srcBps = 0) {
+  const { video, audio, duration } = picks;
+  const size = targetSize(video, 2160);
+  const eightBit = ["yuv420p", "yuvj420p"].includes(video.pix_fmt);
+  const profile = String(video.profile || "");
+  const copyable =
+    eightBit &&
+    ((video.codec_name === "hevc" && /^main$/i.test(profile)) || (video.codec_name === "h264" && !/10|4:4:4|4:2:2/i.test(profile))) &&
+    !size.scaled &&
+    srcBps > 0 &&
+    srcBps <= 14_000_000;
+  const codec = copyable ? video.codec_name : "hevc";
+  const tag = codec === "hevc" ? ["-tag:v", "hvc1"] : [];
+  const rate = ["-maxrate", "12M", "-bufsize", "24M"];
+  let attempts;
+  if (copyable) {
+    attempts = [{ name: "kopyalama (4K, encode gerekmedi)", pre: [], v: ["-map", `0:${video.index}`, "-c:v", "copy", ...tag] }];
+  } else {
+    const vf = (fmt) => (size.scaled ? `scale=${size.width}:${size.height}:flags=lanczos,format=${fmt}` : `format=${fmt}`);
+    const all = {
+      nvenc: [
+        {
+          name: "ekran kartı (NVIDIA NVENC HEVC + CUDA)",
+          pre: ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+          v: [
+            "-map", `0:${video.index}`, "-vf", `scale_cuda=${size.width}:${size.height}:format=yuv420p`,
+            "-c:v", "hevc_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "24", "-b:v", "0", ...rate,
+            "-profile:v", "main", "-spatial-aq", "1", "-rc-lookahead", "32", "-bf", "3", "-g", "240", ...tag,
+          ],
+        },
+        {
+          name: "ekran kartı (NVIDIA NVENC HEVC)",
+          pre: [],
+          v: [
+            "-map", `0:${video.index}`, "-vf", vf("yuv420p"), "-c:v", "hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "24",
+            "-b:v", "0", ...rate, "-profile:v", "main", "-g", "240", ...tag,
+          ],
+        },
+      ],
+      qsv: [
+        {
+          name: "ekran kartı (Intel QSV HEVC)",
+          pre: [],
+          v: ["-map", `0:${video.index}`, "-vf", vf("nv12"), "-c:v", "hevc_qsv", "-preset", "slower", "-global_quality", "24", ...rate, "-profile:v", "main", "-g", "240", ...tag],
+        },
+      ],
+      amf: [
+        {
+          name: "ekran kartı (AMD AMF HEVC)",
+          pre: [],
+          v: ["-map", `0:${video.index}`, "-vf", vf("nv12"), "-c:v", "hevc_amf", "-quality", "quality", "-rc", "qvbr", "-qvbr_quality_level", "24", ...rate, "-profile:v", "main", "-g", "240", ...tag],
+        },
+      ],
+    };
+    const encoder = cfg.cpuOnly ? "cpu" : cfg.encoder || "auto";
+    attempts = (encoder === "auto" ? [...all.nvenc, ...all.qsv, ...all.amf] : all[encoder] || []).map((a) => ({ ...a, uhd: true }));
+    if (!attempts.length) throw new Error("4K için ekran kartı gerekli (ayarlarda işlemci seçili).");
+  }
+  const done = await runAttempts(cfg, file, attempts, audioArgsOf(audio), outFile, duration, onProgress, signal, log, size);
+  return { method: done.name, width: size.width, height: size.height, codec, copied: copyable };
+}
+
+/** Ses: AAC stereo ise kopyalanır, değilse AAC 192k stereo. */
+function audioArgsOf(audio) {
+  return audio
+    ? audio.codec_name === "aac" && Number(audio.channels) <= 2
+      ? ["-map", `0:${audio.index}`, "-c:a", "copy"]
+      : ["-map", `0:${audio.index}`, "-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    : ["-an"];
+}
+
+const COMMON_OUT = ["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn", "-movflags", "+faststart", "-f", "mp4"];
+
+/** Yöntemleri sırayla dener; ilk başarılı olanı döndürür. */
+async function runAttempts(cfg, file, attempts, audioArgs, outFile, duration, onProgress, signal, log, size) {
   let lastError;
-  const tries = attempts;
-  for (const attempt of tries) {
+  for (const attempt of attempts) {
     if (signal?.aborted) throw new Error("İptal edildi.");
     log(`Encode: ${attempt.name} · hedef ${size.width}x${size.height}`);
     let buffer = "";
     try {
       await run(
         cfg.ffmpeg,
-        ["-y", "-v", "error", "-nostats", "-progress", "pipe:1", ...attempt.pre, "-i", file, ...attempt.v, ...audioArgs, ...common, outFile],
+        ["-y", "-v", "error", "-nostats", "-progress", "pipe:1", ...attempt.pre, "-i", file, ...attempt.v, ...audioArgs, ...COMMON_OUT, outFile],
         {
           signal,
           onStdout: (chunk) => {
@@ -263,8 +345,8 @@ async function encode(cfg, file, picks, outFile, onProgress, signal, log, opts =
           },
         },
       );
-      if (attempt.name.startsWith("ekran kartı")) workingMethod = attempt.name;
-      return { method: attempt.name, width: size.width, height: size.height, copied: copyVideo };
+      if (attempt.name.startsWith("ekran kartı") && !attempt.uhd) workingMethod = attempt.name;
+      return attempt;
     } catch (err) {
       if (signal?.aborted) throw err;
       lastError = err;
@@ -339,6 +421,7 @@ module.exports = {
   normalizeSubtitle,
   dumpFonts,
   encode,
+  encodeUhd,
   targetSize,
   reelNeedsEncode,
   encodeReel,

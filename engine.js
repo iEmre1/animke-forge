@@ -451,6 +451,35 @@ class Engine extends EventEmitter {
         }
       }
 
+      // 4b2) 4K ek kalite: kaynak 1080p'den büyükse, yalnızca onaylı Forge'un kendi dosyasında
+      // (yapay çeviriyi kullanabilenler). Panelden gelen işlerde ve yardım edilen işlerde yok.
+      // Başarısız olursa bölüm 1080p/720p ile yine yayına girer.
+      let uhd = null;
+      if (picks.video.height > 1080 && job.source.kind === "local" && this.device?.approved) {
+        const outUhd = path.join(dir, "video_2160.mp4");
+        const v = picks.video;
+        const srcBps = Number(v.bit_rate) || Number(v.tags?.BPS) || Number(v.tags?.["BPS-eng"]) || (picks.duration ? (src.size * 8) / picks.duration : 0);
+        try {
+          const encU = await media.encodeUhd(
+            this.cfg,
+            src.path,
+            picks,
+            outUhd,
+            (f) => bg(this.report(job, "encoding", encF(0.99), `4K hazırlanıyor %${Math.round(f * 100)}`)),
+            signal,
+            (t) => this.log(t),
+            srcBps,
+          );
+          if (signal.aborted) throw new CanceledError("İptal edildi.");
+          uhd = { path: outUhd, width: encU.width, height: encU.height, codec: encU.codec, size: fs.statSync(outUhd).size };
+          this.log(`4K hazır (${encU.method}): ${uhd.width}x${uhd.height} ${uhd.codec}, ${mb(uhd.size)}`);
+        } catch (err) {
+          if (err instanceof CanceledError || signal.aborted) throw err;
+          warnings.push("4K eklenemedi");
+          this.log(`⚠ 4K eklenemedi, bölüm 1080p ile yayınlanacak: ${String(err?.message || err).slice(0, 200)}`);
+        }
+      }
+
       // 4c) Önizleme ve opening/ending işaretleme (Forge'a sürüklenen dosyalarda, ayar açıksa).
       let skips = job.item?.form?.skips || [];
       if (job.item && this.cfg.preview) {
@@ -462,6 +491,7 @@ class Engine extends EventEmitter {
       // 5) Yükle: site her dosya için imzalı adres verir, dosya doğrudan depoya gider.
       await this.report(job, "uploading", 0, "Yükleniyor", true);
       const files = [{ path: "video.mp4", file: out }];
+      if (uhd) files.push({ path: "video_2160.mp4", file: uhd.path });
       if (low) files.push({ path: "video_720.mp4", file: low.path });
       if (subFile) files.push({ path: "altyazi.ass", file: subFile });
       const fontNames = [];
@@ -492,6 +522,7 @@ class Engine extends EventEmitter {
       const result = await this.api.job(job.id, "complete", {
         video: { width: enc.width, height: enc.height, duration: Math.round(picks.duration) },
         ...(low ? { low: { width: low.width, height: low.height } } : {}),
+        ...(uhd ? { uhd: { width: uhd.width, height: uhd.height, codec: uhd.codec } } : {}),
         subtitle: !!subFile,
         fonts: fontNames,
         warnings,
@@ -506,12 +537,12 @@ class Engine extends EventEmitter {
         id: job.id,
         title,
         ok: true,
-        note: `${enc.height}p${low ? " + 720p" : ""} · ${mb(total)} · ${Math.floor(secs / 60)} dk${warnings.length ? ` · ⚠ ${warnings[0]}` : ""}`,
+        note: `${uhd ? "4K + " : ""}${enc.height}p${low ? " + 720p" : ""} · ${mb(total)} · ${Math.floor(secs / 60)} dk${warnings.length ? ` · ⚠ ${warnings[0]}` : ""}`,
       });
       this.emit("done", { title, ok: true, warning: warnings[0] || "" });
-      // 7) Yedek: bölüm yayında; yayına giden dosyaların hepsi (1080p ve 720p video, altyazı,
+      // 7) Yedek: bölüm yayında; yayına giden dosyaların hepsi (4K, 1080p ve 720p video, altyazı,
       // fontlar) birebir sitenin arşivine yüklenir (orijinal kaynak değil). Başarısız olursa
-      // bölüm etkilenmez. Site 720p'yi tanımıyorsa (eski sürüm) onu atlar, gerisi yedeklenir.
+      // bölüm etkilenmez. Site bir dosyayı tanımıyorsa (eski sürüm) onu atlar, gerisi yedeklenir.
       await this.archiveOutputs(job, files, signal);
       return { ok: true, skips };
     } catch (err) {
@@ -542,8 +573,8 @@ class Engine extends EventEmitter {
       const res = await this.api.job(job.id, "archive", { files: files.map((f) => ({ path: f.path, size: f.size })) });
       if (!res || res.skip || !res.uploads?.length) return;
       const total = files.reduce((n, f) => n + f.size, 0);
-      const videos = files.filter((f) => /^video(_720)?\.mp4$/.test(f.path)).length;
-      this.log(`Yedekleniyor: ${videos > 1 ? "1080p + 720p video" : "video"}${files.some((f) => f.path === "altyazi.ass") ? " + altyazı" : ""} (${mb(total)})`);
+      const videos = files.filter((f) => /^video(_720|_2160)?\.mp4$/.test(f.path)).map((f) => (f.path === "video_2160.mp4" ? "4K" : f.path === "video_720.mp4" ? "720p" : "1080p"));
+      this.log(`Yedekleniyor: ${videos.join(" + ")} video${files.some((f) => f.path === "altyazi.ass") ? " + altyazı" : ""} (${mb(total)})`);
       if (this.current) {
         this.current.stage = "Yedekleniyor";
         this.emitState();
