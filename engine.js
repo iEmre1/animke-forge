@@ -175,7 +175,7 @@ class Engine extends EventEmitter {
     const cur = this.current;
     this.abort?.abort();
     // Süren iş başkası alabilsin diye sıraya geri bırakılır.
-    if (cur?.kind === "job") await this.api.job(cur.id, "fail", { release: true }).catch(() => {});
+    if (cur?.kind === "job" && !cur.published) await this.api.job(cur.id, "fail", { release: true }).catch(() => {});
     if (cur?.kind === "reel") await this.api.reel(cur.id, "fail", { release: true }).catch(() => {});
     await this.api.heartbeat("offline").catch(() => {});
   }
@@ -186,7 +186,7 @@ class Engine extends EventEmitter {
     if (!cur) return;
     this.releasing = true;
     this.abort?.abort();
-    if (cur.kind === "job") await this.api.job(cur.id, "fail", { release: true }).catch(() => {});
+    if (cur.kind === "job" && !cur.published) await this.api.job(cur.id, "fail", { release: true }).catch(() => {});
     if (cur.kind === "reel") await this.api.reel(cur.id, "fail", { release: true }).catch(() => {});
   }
 
@@ -412,13 +412,23 @@ class Engine extends EventEmitter {
 
       // 4) Encode (yapay çeviride ilerleme çubuğunun ilk kısmı çeviriye ayrıldı)
       const encF = (x) => (job.ai ? 0.3 + x * 0.7 : x);
+      // Çubuğun payları: hangi kaliteler hazırlanacaksa süreleriyle orantılı (4K en uzunu).
+      const willUhd = picks.video.height > 1080 && job.source.kind === "local" && !!this.device?.approved;
+      const will720 = this.cfg.quality !== "1080" && picks.video.height > 720;
+      const weights = { main: 1, low: will720 ? 0.4 : 0, uhd: willUhd ? 1.6 : 0 };
+      const totalW = weights.main + weights.low + weights.uhd;
+      const span = (start, w) => (f) => encF((start + f * w) / totalW);
+      const mainF = span(0, weights.main);
+      const lowF = span(weights.main, weights.low);
+      const uhdF = span(weights.main + weights.low, weights.uhd);
+      const stageText = (name, f) => `${name} %${Math.round(f * 100)}`;
       const out = path.join(dir, "video.mp4");
       const enc = await media.encode(
         this.cfg,
         src.path,
         picks,
         out,
-        (f) => bg(this.report(job, "encoding", encF(this.cfg.quality === "1080" ? f : f * 0.65), `Encode ${Math.min(picks.video.height, 1080)}p %${Math.round(f * 100)}`)),
+        (f) => bg(this.report(job, "encoding", mainF(f), stageText(`Encode ${Math.min(picks.video.height, 1080)}p`, f))),
         signal,
         (t) => this.log(t),
       );
@@ -436,7 +446,7 @@ class Engine extends EventEmitter {
           out,
           picks720,
           out720,
-          (f) => bg(this.report(job, "encoding", encF(0.65 + f * 0.35), `Encode 720p %${Math.round(f * 100)}`)),
+          (f) => bg(this.report(job, "encoding", lowF(f), stageText("Encode 720p", f))),
           signal,
           (t) => this.log(t),
           { maxHeight: 720, forceEncode: true },
@@ -455,7 +465,7 @@ class Engine extends EventEmitter {
       // (yapay çeviriyi kullanabilenler). Panelden gelen işlerde ve yardım edilen işlerde yok.
       // Başarısız olursa bölüm 1080p/720p ile yine yayına girer.
       let uhd = null;
-      if (picks.video.height > 1080 && job.source.kind === "local" && this.device?.approved) {
+      if (willUhd) {
         const outUhd = path.join(dir, "video_2160.mp4");
         const v = picks.video;
         const srcBps = Number(v.bit_rate) || Number(v.tags?.BPS) || Number(v.tags?.["BPS-eng"]) || (picks.duration ? (src.size * 8) / picks.duration : 0);
@@ -465,7 +475,7 @@ class Engine extends EventEmitter {
             src.path,
             picks,
             outUhd,
-            (f) => bg(this.report(job, "encoding", encF(0.99), `4K hazırlanıyor %${Math.round(f * 100)}`)),
+            (f) => bg(this.report(job, "encoding", uhdF(f), stageText("4K hazırlanıyor", f))),
             signal,
             (t) => this.log(t),
             srcBps,
@@ -540,6 +550,13 @@ class Engine extends EventEmitter {
         note: `${uhd ? "4K + " : ""}${enc.height}p${low ? " + 720p" : ""} · ${mb(total)} · ${Math.floor(secs / 60)} dk${warnings.length ? ` · ⚠ ${warnings[0]}` : ""}`,
       });
       this.emit("done", { title, ok: true, warning: warnings[0] || "" });
+      // Bölüm yayında: kart hemen "Yayında" olur (yedekleme sürerken "Hazırlanıyor %100"de kalmasın),
+      // kapanırken siteye iptal gönderilmez.
+      if (this.current) this.current.published = true;
+      if (job.item) {
+        this.local.finished(job.item, true, { skips });
+        job.item.published = true;
+      }
       // 7) Yedek: bölüm yayında; yayına giden dosyaların hepsi (4K, 1080p ve 720p video, altyazı,
       // fontlar) birebir sitenin arşivine yüklenir (orijinal kaynak değil). Başarısız olursa
       // bölüm etkilenmez. Site bir dosyayı tanımıyorsa (eski sürüm) onu atlar, gerisi yedeklenir.
@@ -580,10 +597,22 @@ class Engine extends EventEmitter {
         this.emitState();
       }
       const keys = [];
+      const upTotal = res.uploads.reduce((n, u) => n + (files.find((x) => x.path === u.path)?.size || 0), 0) || 1;
+      let upDone = 0;
+      let shown = -1;
+      const showProgress = (sent) => {
+        const pct = Math.min(100, Math.floor(((upDone + sent) / upTotal) * 100));
+        if (pct === shown || !this.current) return;
+        shown = pct;
+        this.current.stage = `Yedekleniyor %${pct}`;
+        this.current.progress = 100;
+        this.emitState();
+      };
       for (const u of res.uploads) {
         const f = files.find((x) => x.path === u.path);
         if (!f) continue;
-        await putFile(u.url, u.headers, f.file, { signal, limitBps: this.cfg.uploadLimitBps });
+        await putFile(u.url, u.headers, f.file, { signal, limitBps: this.cfg.uploadLimitBps, onProgress: (sent) => showProgress(sent) });
+        upDone += f.size;
         keys.push(u.key);
       }
       await this.api.job(job.id, "archived", { keys });
@@ -631,7 +660,9 @@ class Engine extends EventEmitter {
       item,
       ai: !!item.ai,
     });
-    if (result) this.local.finished(item, result.ok, result);
+    // Yayına girince kart zaten "Yayında" yapıldı (yedekleme ondan sonra).
+    if (result && !item.published) this.local.finished(item, result.ok, result);
+    delete item.published;
     // Sonraki yapay çeviri bölümünden önce bakiye/sınır yeniden sorulsun.
     if (item.ai) this.ai.at = 0;
   }
