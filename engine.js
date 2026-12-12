@@ -12,6 +12,14 @@ const preview = require("./preview");
 const { AiTranslator } = require("./ai");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Boşta "iş var mı?" sorma aralığı. Bu istek sitede "çevrimiçiyim" yerine de geçer, boşta ayrıca
+ * heartbeat gönderilmez. (Eskiden 15 sn + 25 sn'de bir istek: sürekli açık tek bir bilgisayar
+ * sitenin aylık sunucu kotasının yarısını yiyordu.) Dosya sürüklenince / ayar değişince beklemeden sorulur.
+ */
+const IDLE_POLL_MS = 90_000;
+/** İş yokken (duraklatıldı, çalışma saati dışı) sitenin "çevrimiçi" görmesi için haber verme aralığı. */
+const IDLE_BEAT_MS = 120_000;
 class CanceledError extends Error {}
 
 // Genel ilerleme: indirme %0-30, encode %30-85, yükleme %85-100
@@ -117,6 +125,28 @@ class Engine extends EventEmitter {
       this.hello().catch(() => {});
     }
     if (!this.current) this.setState(...this.idleState());
+    this.wake();
+  }
+
+  /** Boşta beklemeyi kes: sıradaki iş hemen sorulsun (dosya eklendi, ayar değişti, devam edildi). */
+  wake() {
+    const fn = this.wakeFn;
+    this.wakeFn = null;
+    fn?.();
+  }
+
+  /** wake() ile erken bitebilen bekleme. */
+  idleSleep(ms) {
+    return new Promise((resolve) => {
+      const t = setTimeout(() => {
+        this.wakeFn = null;
+        resolve();
+      }, ms);
+      this.wakeFn = () => {
+        clearTimeout(t);
+        resolve();
+      };
+    });
   }
 
   // --- yaşam döngüsü --------------------------------------------------------------
@@ -128,7 +158,11 @@ class Engine extends EventEmitter {
       fs.rmSync(path.join(this.cfg.workDir, name), { recursive: true, force: true });
     }
     await this.hello().catch(() => {});
-    this.hbTimer = setInterval(() => this.heartbeat(), 25_000);
+    // İş sürerken 25 sn'de bir (iptal edildi mi kontrolü); boşta claim yeterli; duraklatılmışken 2 dakikada bir.
+    this.hbTimer = setInterval(() => {
+      if (this.current) return this.heartbeat();
+      if (this.state !== "idle" && Date.now() - (this.lastBeat || 0) >= IDLE_BEAT_MS) this.heartbeat();
+    }, 25_000);
     this.loop();
   }
 
@@ -172,6 +206,7 @@ class Engine extends EventEmitter {
   async stop() {
     this.stopped = true;
     clearInterval(this.hbTimer);
+    this.wake();
     const cur = this.current;
     this.abort?.abort();
     // Süren iş başkası alabilsin diye sıraya geri bırakılır.
@@ -194,11 +229,13 @@ class Engine extends EventEmitter {
     this.paused = value;
     if (!this.current) this.setState(...this.idleState());
     this.heartbeat();
+    this.wake();
     this.log(value ? "Duraklatıldı (şu anki iş bitince yenisi alınmaz)." : "Devam ediliyor.");
   }
 
   heartbeat() {
     if (!this.device) return;
+    this.lastBeat = Date.now();
     const state = this.current ? "working" : this.idleState()[0];
     this.api
       .heartbeat(state, this.current?.kind === "job" ? this.current.id : "")
@@ -244,6 +281,11 @@ class Engine extends EventEmitter {
           continue;
         }
         const res = await this.api.claim({ help: this.cfg.help, reels: this.cfg.reels });
+        this.lastBeat = Date.now();
+        if (typeof res.approved === "boolean" && res.approved !== this.device.approved) {
+          this.device.approved = res.approved;
+          this.log(res.approved ? "Yönetici onayladı: artık tüm ekiplerin bölümleri işlenebilir." : "Onay kaldırıldı: yalnızca kendi ekibinin bölümleri.");
+        }
         if (res.job) {
           await this.process(res.job);
           continue;
@@ -255,6 +297,7 @@ class Engine extends EventEmitter {
         this.queue = res.queue || [];
         if (this.state !== "idle" || this.message !== message) this.setState("idle", message);
         else this.emitState();
+        wait = IDLE_POLL_MS;
       } catch (err) {
         if (err.status === 401 || err.status === 403) {
           this.device = null;
@@ -269,7 +312,7 @@ class Engine extends EventEmitter {
         }
         this.log(`Hata: ${err.message}`);
       }
-      await sleep(wait);
+      await this.idleSleep(wait);
     }
   }
 

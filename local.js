@@ -71,6 +71,8 @@ class LocalQueue {
 
   /** Dosya ekle (sürükle-bırak ya da izlenen klasör). ai: Yapay Çeviri sekmesinden (onaylı cihaz). */
   add(file, source = "drop", { ai = false } = {}) {
+    // Motor boşta bekliyorsa (90 sn'ye kadar) beklemeden bu dosyaya geçsin.
+    setImmediate(() => this.engine.wake());
     let st;
     try {
       st = fs.statSync(file);

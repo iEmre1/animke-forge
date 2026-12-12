@@ -56,7 +56,8 @@ class Api {
     return this.request("POST", "/api/worker/heartbeat", { state, currentJob: currentJob || "", version: VERSION, server: !!this.cfg.server });
   }
   claim(opts) {
-    return this.request("POST", "/api/worker/claim", opts, { timeout: 45_000 });
+    // version/server: boşta heartbeat gönderilmediği için sürüm ve sunucu işareti buradan yazılır.
+    return this.request("POST", "/api/worker/claim", { ...opts, version: VERSION, server: !!this.cfg.server }, { timeout: 45_000 });
   }
   job(id, action, body) {
     return this.request("POST", `/api/worker/jobs/${id}/${action}`, body || {}, { timeout: 60_000 });

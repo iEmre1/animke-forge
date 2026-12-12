@@ -5,6 +5,7 @@
 // Günlük satırları standart çıktıya yazılır (systemd: `journalctl -u animke-isleyici -f`).
 const { EnvSettings, runtimeConfig } = require("./settings");
 const { Engine } = require("./engine");
+const { startSelfUpdate } = require("./self-update");
 
 const settings = new EnvSettings().get();
 if (!settings.token) {
@@ -35,4 +36,10 @@ console.log(`Animke Forge (sunucu) başlıyor · site: ${cfg.siteUrl} · kodlay�
 engine.start().catch((err) => {
   console.error(`Başlatılamadı: ${err.message}`);
   process.exit(1);
+});
+
+// 6 saatte bir yeni sürüme bakar; iş yokken günceller ve kapanır (systemd yeniden açar).
+startSelfUpdate(engine, async () => {
+  stopping = true;
+  await Promise.race([engine.stop(), new Promise((r) => setTimeout(r, 10_000))]);
 });

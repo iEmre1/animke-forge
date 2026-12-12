@@ -55,6 +55,11 @@ Kurulum (Ubuntu): `npm ci --omit=dev`, sonra `animke-forge.service` dosyasını
 `/etc/systemd/system/`'e kopyala → `systemctl enable --now animke-forge`.
 Kayıtlar: `journalctl -u animke-forge -f`.
 
+Kendini günceller: 6 saatte bir GitHub'daki son sürüme bakar, o an iş yoksa yeni sürümü indirir
+(klasör git ile kurulduysa etikete geçer, değilse sürüm arşivini açar; `.env` korunur), paketler
+değiştiyse `npm install --omit=dev` çalıştırır ve kapanır; systemd yeni sürümle açar. Bunun için
+`/opt/animke-forge` klasörü servisin kullanıcısına (`animke`) yazılabilir olmalı. Kapatmak: `ANIMKE_AUTO_UPDATE=0`.
+
 ## Yeni sürüm yayınlama
 
 `package.json`'daki `version`'ı artır, sonra `git commit -am "2.0.1" && git tag v2.0.1 && git push origin main v2.0.1`.
