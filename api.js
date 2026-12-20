@@ -76,9 +76,13 @@ class Api {
   aiStatus() {
     return this.request("GET", "/api/worker/translate");
   }
-  /** Yapay çeviri adımı (sözlük / çeviri / editör). Anahtar sitede; bir istek 1-2 dakika sürebilir. */
+  /** Yapay çeviri: site 2.4+ "start" adımı hemen döner; eski adımlar (sözlük / çeviri / editör) 1-2 dakika sürebilir. */
   translate(body, signal) {
     return this.request("POST", "/api/worker/translate", body, { timeout: 330_000, signal });
+  }
+  /** Yapay çeviri durumu (site 2.4+): { status, stage, done, total, error?, usage?, out? }. */
+  translateStatus(jobId, signal) {
+    return this.request("GET", `/api/worker/translate?jobId=${encodeURIComponent(jobId)}`, null, { timeout: 30_000, signal });
   }
   /** Dosya adındaki anime adını AniList'te ara. */
   searchAnime(q) {

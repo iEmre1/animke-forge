@@ -370,6 +370,9 @@ class Engine extends EventEmitter {
       p.catch((e) => {
         if (e instanceof CanceledError) this.abort?.abort();
       });
+    // Yapay çeviri kodlamayla aynı anda yürür: hata verirse kodlama hemen durur ve işin hatası
+    // "İptal edildi" değil, çevirinin kendi mesajı olur.
+    let aiFailure = null;
 
     try {
       // 1) İndir: panelden yüklenen dosya (imzalı adres) ya da fansubun verdiği bağlantı.
@@ -397,10 +400,33 @@ class Engine extends EventEmitter {
         `Görüntü: ${picks.video.codec_name} ${picks.video.width}x${picks.video.height} ${picks.video.pix_fmt} · ses: ${picks.audio?.codec_name || "yok"} · altyazı: ${picks.subtitle?.codec_name || "yok"} · font: ${picks.fonts.length}`,
       );
 
+      // İlerleme: yapay çeviri video kodlamasıyla AYNI ANDA yürür (altyazı videoya gömülmez, kodlama
+      // onu beklemez). Çubuk ikisinin toplamıdır: çeviri %35, kodlama %65; etikette ikisi birden görünür.
+      const aiProg = { f: 0, text: "" };
+      const encProg = { f: 0, text: "" };
+      const overallF = () => (job.ai ? 0.35 * aiProg.f + 0.65 * encProg.f : encProg.f);
+      const label = () => [encProg.text, job.ai && aiProg.f < 1 ? aiProg.text : ""].filter(Boolean).join(" · ") || "Hazırlanıyor";
+      const reportEnc = (f, text) => {
+        encProg.f = f;
+        encProg.text = text;
+        return this.report(job, "encoding", overallF(), label());
+      };
+      const reportAi = (f, text) => {
+        aiProg.f = f;
+        aiProg.text = text;
+        return this.report(job, "encoding", overallF(), label());
+      };
+
       // 3) Altyazı: fansubun yüklediği dosya öncelikli, yoksa MKV içinden
       let subFile = null;
+      let aiTask = null;
       if (job.ai) {
-        subFile = await this.aiSubtitle(job, info, picks, src, dir, signal);
+        aiTask = this.aiSubtitle(job, info, picks, src, dir, signal, reportAi);
+        aiTask.catch((err) => {
+          if (err instanceof CanceledError || signal.aborted) return;
+          aiFailure = err;
+          this.abort?.abort(); // kodlamayı boşuna sürdürme
+        });
       } else if (job.localSubtitle) {
         const raw = path.join(dir, `yuklenen${path.extname(job.localSubtitle).toLowerCase()}`);
         fs.copyFileSync(job.localSubtitle, raw);
@@ -429,7 +455,7 @@ class Engine extends EventEmitter {
 
       // 3b) Font denetimi: altyazıda kullanılıp dosyada olmayan fontlar
       const warnings = [];
-      if (subFile) {
+      const checkFonts = (subFile) => {
         let missing = missingFonts(subFile, fontFiles);
         // Bu bilgisayarda yüklü olanlar bölüme eklenir (ör. Windows'la gelen Comic Sans MS).
         if (missing.length) {
@@ -451,10 +477,11 @@ class Engine extends EventEmitter {
           warnings.push(`Eksik font: ${list}`);
           this.log(`⚠ Altyazıda kullanılan ama dosyada olmayan font: ${list}. Bu yazılar sitede varsayılan yazı tipiyle görünür.`);
         }
-      }
+      };
+      if (subFile) checkFonts(subFile);
 
-      // 4) Encode (yapay çeviride ilerleme çubuğunun ilk kısmı çeviriye ayrıldı)
-      const encF = (x) => (job.ai ? 0.3 + x * 0.7 : x);
+      // 4) Encode (yapay çeviri bu sırada arka planda sürer; çubuk ikisinin toplamı, bkz. overallF)
+      const encF = (x) => x;
       // Çubuğun payları: hangi kaliteler hazırlanacaksa süreleriyle orantılı (4K en uzunu).
       const willUhd = picks.video.height > 1080 && job.source.kind === "local" && !!this.device?.approved;
       const will720 = this.cfg.quality !== "1080" && picks.video.height > 720;
@@ -471,7 +498,7 @@ class Engine extends EventEmitter {
         src.path,
         picks,
         out,
-        (f) => bg(this.report(job, "encoding", mainF(f), stageText(`Encode ${Math.min(picks.video.height, 1080)}p`, f))),
+        (f) => bg(reportEnc(mainF(f), stageText(`Encode ${Math.min(picks.video.height, 1080)}p`, f))),
         signal,
         (t) => this.log(t),
       );
@@ -489,7 +516,7 @@ class Engine extends EventEmitter {
           out,
           picks720,
           out720,
-          (f) => bg(this.report(job, "encoding", lowF(f), stageText("Encode 720p", f))),
+          (f) => bg(reportEnc(lowF(f), stageText("Encode 720p", f))),
           signal,
           (t) => this.log(t),
           { maxHeight: 720, forceEncode: true },
@@ -518,7 +545,7 @@ class Engine extends EventEmitter {
             src.path,
             picks,
             outUhd,
-            (f) => bg(this.report(job, "encoding", uhdF(f), stageText("4K hazırlanıyor", f))),
+            (f) => bg(reportEnc(uhdF(f), stageText("4K hazırlanıyor", f))),
             signal,
             (t) => this.log(t),
             srcBps,
@@ -531,6 +558,15 @@ class Engine extends EventEmitter {
           warnings.push("4K eklenemedi");
           this.log(`⚠ 4K eklenemedi, bölüm 1080p ile yayınlanacak: ${String(err?.message || err).slice(0, 200)}`);
         }
+      }
+
+      // 4b3) Yapay çeviri: kodlama bitti, çeviri sürüyorsa onu bekle (çubukta yalnızca çeviri kalır).
+      if (aiTask) {
+        encProg.f = 1;
+        encProg.text = "";
+        await bg(this.report(job, "encoding", overallF(), label(), true));
+        subFile = await aiTask;
+        checkFonts(subFile);
       }
 
       // 4c) Önizleme ve opening/ending işaretleme (Forge'a sürüklenen dosyalarda, ayar açıksa).
@@ -605,8 +641,9 @@ class Engine extends EventEmitter {
       // bölüm etkilenmez. Site bir dosyayı tanımıyorsa (eski sürüm) onu atlar, gerisi yedeklenir.
       await this.archiveOutputs(job, files, signal);
       return { ok: true, skips };
-    } catch (err) {
-      const canceled = err instanceof CanceledError || signal.aborted;
+    } catch (caught) {
+      const err = aiFailure || caught;
+      const canceled = !aiFailure && (err instanceof CanceledError || signal.aborted);
       if (this.stopped || this.releasing) return { ok: false, canceled: true }; // kapanıyor/çıkış: iş sıraya geri bırakıldı
       const message = canceled ? "İptal edildi." : String(err?.message || err).slice(0, 900);
       this.log(`${canceled ? "■ İptal" : "✗ Hata"}: ${title} — ${message}`);
@@ -711,7 +748,7 @@ class Engine extends EventEmitter {
   }
 
   /** Yapay çeviri: İngilizce altyazıyı bulur, sitede Türkçeye çevirtir; Türkçe ASS yolunu döndürür. */
-  async aiSubtitle(job, info, picks, src, dir, signal) {
+  async aiSubtitle(job, info, picks, src, dir, signal, onProgress) {
     const enFile = path.join(dir, "ingilizce.ass");
     if (job.localSubtitle) {
       const raw = path.join(dir, `kaynak${path.extname(job.localSubtitle).toLowerCase()}`);
@@ -733,7 +770,7 @@ class Engine extends EventEmitter {
     }
     const out = path.join(dir, "altyazi.ass");
     const translator = new AiTranslator(this, job, signal, (f, stage) =>
-      this.report(job, "encoding", f * 0.3, stage, true).catch((e) => {
+      onProgress(f, stage).catch((e) => {
         if (e instanceof CanceledError) this.abort?.abort();
       }),
     );
