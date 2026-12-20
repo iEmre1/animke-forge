@@ -10,6 +10,7 @@ const { missingFonts, findSystemFonts } = require("./fontcheck");
 const { ReelCompressor } = require("./reels");
 const preview = require("./preview");
 const { AiTranslator } = require("./ai");
+const { Offloader } = require("./offload");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
@@ -68,6 +69,8 @@ class Engine extends EventEmitter {
   /** Masaüstü sürümü yerel dosya sırasını bağlar (sunucuda yok). */
   attachLocal(local) {
     this.local = local;
+    // Meşgulken sıradaki dosyayı boştaki sunucuya gönderme (offload.js)
+    this.offloader ??= new Offloader(this);
   }
   settings() {
     return this.cfg;
@@ -206,6 +209,7 @@ class Engine extends EventEmitter {
   async stop() {
     this.stopped = true;
     clearInterval(this.hbTimer);
+    this.offloader?.stop();
     this.wake();
     const cur = this.current;
     this.abort?.abort();
@@ -750,7 +754,15 @@ class Engine extends EventEmitter {
   /** Yapay çeviri: İngilizce altyazıyı bulur, sitede Türkçeye çevirtir; Türkçe ASS yolunu döndürür. */
   async aiSubtitle(job, info, picks, src, dir, signal, onProgress) {
     const enFile = path.join(dir, "ingilizce.ass");
-    if (job.localSubtitle) {
+    if (!job.localSubtitle && job.hasSubtitle) {
+      // Sunucuya gönderilmiş yapay çeviri işi: kartın yanındaki İngilizce altyazı siteye yüklenmişti.
+      const res = await this.api.subtitle(job.id, signal);
+      const name = decodeURIComponent(res.headers.get("x-file-name") || "altyazi.ass");
+      const raw = path.join(dir, `kaynak${(path.extname(name) || ".ass").toLowerCase().replace(/[^.a-z]/g, "")}`);
+      fs.writeFileSync(raw, Buffer.from(await res.arrayBuffer()));
+      await media.normalizeSubtitle(this.cfg, raw, enFile, signal);
+      this.log("Yapay çeviri kaynağı: gönderilen İngilizce altyazı.");
+    } else if (job.localSubtitle) {
       const raw = path.join(dir, `kaynak${path.extname(job.localSubtitle).toLowerCase()}`);
       fs.copyFileSync(job.localSubtitle, raw);
       await media.normalizeSubtitle(this.cfg, raw, enFile, signal);

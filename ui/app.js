@@ -212,6 +212,7 @@ async function loadSettings() {
   $("s-quality").value = s.quality;
   $("s-help").checked = s.help;
   $("s-reels").checked = s.reels;
+  $("s-offload").checked = s.offload !== false;
   $("s-upload").value = String(s.uploadLimitMbps || 0);
   $("s-sched").checked = s.schedule.enabled;
   $("s-from").value = s.schedule.from;
@@ -242,6 +243,7 @@ $("view-settings").addEventListener("submit", async (e) => {
     quality: $("s-quality").value,
     help: $("s-help").checked,
     reels: $("s-reels").checked,
+    offload: $("s-offload").checked,
     uploadLimitMbps: Number($("s-upload").value) || 0,
     schedule: { enabled: $("s-sched").checked, from: $("s-from").value || "01:00", to: $("s-to").value || "09:00" },
     notifyDone: $("s-notify-done").checked,

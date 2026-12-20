@@ -16,6 +16,8 @@ const DEFAULTS = {
   help: true,
   /** Onaylı işleyicide: boştayken Reels videolarını küçült */
   reels: true,
+  /** Bu bilgisayar meşgulken sırada bekleyen dosyayı boştaki sunucuya (VDS) gönder */
+  offload: true,
   /** Yükleme hız sınırı (Mbit/sn, 0 = sınırsız) */
   uploadLimitMbps: 0,
   /** Yalnızca belirli saatlerde çalış */
@@ -47,6 +49,7 @@ function sanitize(raw) {
   if (!["auto", "nvenc", "qsv", "amf", "cpu"].includes(s.encoder)) s.encoder = "auto";
   s.help = s.help !== false;
   s.reels = s.reels !== false;
+  s.offload = s.offload !== false;
   s.uploadLimitMbps = Math.max(0, Math.min(10_000, Number(s.uploadLimitMbps) || 0));
   const time = (t, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(t)) ? String(t) : d);
   s.schedule = {
@@ -173,6 +176,7 @@ function runtimeConfig(settings) {
     quality: settings.quality,
     help: settings.help,
     reels: settings.reels,
+    offload: settings.offload,
     uploadLimitBps: settings.uploadLimitMbps ? (settings.uploadLimitMbps * 1_000_000) / 8 : 0,
     schedule: settings.schedule,
     watchEnabled: settings.watchEnabled,

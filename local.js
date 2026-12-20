@@ -218,6 +218,8 @@ class LocalQueue {
   remove(id) {
     const item = this.items.find((i) => i.id === id);
     if (!item || item.status === "processing" || item.status === "preview") return;
+    // Sunucuya gönderilirken kaldırılırsa gönderim durur; gönderilmişse iş sunucuda sürer, yalnızca kart gider.
+    if (item.status === "offloading") this.engine.offloader?.cancel(item);
     this.items = this.items.filter((i) => i !== item);
     // İzlenen klasördeki dosya listeden çıkarılınca bir daha alınmasın.
     if (item.source === "watch") {

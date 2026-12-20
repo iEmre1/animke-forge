@@ -44,6 +44,8 @@
     ready: ["Sırada", ""],
     processing: ["Hazırlanıyor", "info"],
     preview: ["Önizleme bekliyor", "warn"],
+    offloading: ["Sunucuya gönderiliyor", "info"],
+    remote: ["Sunucuda", "info"],
     done: ["Yayında", "ok"],
     failed: ["Hata", "bad"],
     canceled: ["Vazgeçildi", ""],

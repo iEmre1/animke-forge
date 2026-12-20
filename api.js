@@ -80,6 +80,18 @@ class Api {
   translate(body, signal) {
     return this.request("POST", "/api/worker/translate", body, { timeout: 330_000, signal });
   }
+  /** Boşta, bu dosyayı alabilecek bir sunucu (VDS) var mı? { available, server? } */
+  offloadAvailable(ai) {
+    return this.request("GET", `/api/worker/offload${ai ? "?ai=1" : ""}`);
+  }
+  /** Sunucuya gönderme: depoya parçalı yükleme (start / sign / complete / abort). */
+  offload(body) {
+    return this.request("POST", "/api/worker/offload", body, { timeout: 120_000 });
+  }
+  /** Sunucuya gönderilen işin durumu. */
+  offloadJob(id) {
+    return this.request("GET", `/api/worker/offload?job=${encodeURIComponent(id)}`);
+  }
   /** Yapay çeviri durumu (site 2.4+): { status, stage, done, total, error?, usage?, out? }. */
   translateStatus(jobId, signal) {
     return this.request("GET", `/api/worker/translate?jobId=${encodeURIComponent(jobId)}`, null, { timeout: 30_000, signal });
